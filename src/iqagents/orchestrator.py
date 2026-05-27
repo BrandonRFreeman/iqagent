@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 from typing import Any, Protocol, TypeVar
 
+from .defaults import DEFAULT_SHARED_MEMORY_NAMESPACE
 from .evaluator import RuleBasedEvaluator
-from .memory import InMemoryMemoryStore
+from .memory import InMemoryMemoryStore, MemoryStore
 from .models import (
     AgentReport,
     AgentSpec,
@@ -30,6 +32,15 @@ class StructuredBackend(Protocol):
 
 
 def build_first_pass_prompt(agent: AgentSpec, state: SharedState) -> str:
+    return build_first_pass_prompt_with_memory(agent, state, [], [])
+
+
+def build_first_pass_prompt_with_memory(
+    agent: AgentSpec,
+    state: SharedState,
+    shared_memory: list[MemoryWrite],
+    private_memory: list[MemoryWrite],
+) -> str:
     return f"""
 You are {agent.name}.
 
@@ -57,6 +68,12 @@ Constraints:
 User preferences:
 {state.user_preferences}
 
+Relevant shared memory:
+{_format_memory_entries(shared_memory)}
+
+Your private memory:
+{_format_memory_entries(private_memory)}
+
 Give your independent judgment.
 Do not infer other agents' answers.
 Return a valid AgentReport.
@@ -68,6 +85,8 @@ def build_revision_prompt(
     state: SharedState,
     first_report: AgentReport,
     peer_digest: list[PeerDigestEntry],
+    shared_memory: list[MemoryWrite],
+    private_memory: list[MemoryWrite],
 ) -> str:
     return f"""
 You are {agent.name}.
@@ -81,6 +100,12 @@ Known failure modes:
 Mission:
 {state.mission}
 
+Relevant shared memory:
+{_format_memory_entries(shared_memory)}
+
+Your private memory:
+{_format_memory_entries(private_memory)}
+
 Your first-pass report:
 {first_report.to_json()}
 
@@ -92,6 +117,10 @@ Update only when justified.
 Preserve disagreement when it remains material.
 Return a revised AgentReport.
 """.strip()
+
+
+def _format_memory_entries(entries: list[MemoryWrite]) -> str:
+    return json.dumps([entry.to_dict() for entry in entries], indent=2)
 
 
 def build_synthesis_prompt(state: SharedState) -> str:
@@ -153,7 +182,9 @@ class AgentTeam:
     agents: list[AgentSpec]
     backend: StructuredBackend
     evaluator: RuleBasedEvaluator = field(default_factory=RuleBasedEvaluator)
-    memory_store: InMemoryMemoryStore = field(default_factory=InMemoryMemoryStore)
+    memory_store: MemoryStore = field(default_factory=InMemoryMemoryStore)
+    shared_memory_namespace: str = DEFAULT_SHARED_MEMORY_NAMESPACE
+    max_prompt_memories: int = 8
 
     def run(
         self,
@@ -170,13 +201,21 @@ class AgentTeam:
         first_pass_by_agent: dict[str, AgentReport] = {}
 
         for agent in self.agents:
+            shared_memory, private_memory = self._load_prompt_memory(agent)
             report = self.backend.generate(
-                build_first_pass_prompt(agent, state),
+                build_first_pass_prompt_with_memory(
+                    agent,
+                    state,
+                    shared_memory,
+                    private_memory,
+                ),
                 AgentReport,
                 context={
                     "stage": "first_pass",
                     "agent": agent,
                     "state": state,
+                    "shared_memory": shared_memory,
+                    "private_memory": private_memory,
                 },
             )
             state.first_pass_reports.append(report)
@@ -189,12 +228,15 @@ class AgentTeam:
             )
 
         for agent in self.agents:
+            shared_memory, private_memory = self._load_prompt_memory(agent)
             revised = self.backend.generate(
                 build_revision_prompt(
                     agent,
                     state,
                     first_pass_by_agent[agent.name],
                     state.cross_agent_digests[agent.name],
+                    shared_memory,
+                    private_memory,
                 ),
                 AgentReport,
                 context={
@@ -203,6 +245,8 @@ class AgentTeam:
                     "state": state,
                     "first_report": first_pass_by_agent[agent.name],
                     "peer_digest": state.cross_agent_digests[agent.name],
+                    "shared_memory": shared_memory,
+                    "private_memory": private_memory,
                 },
             )
             state.revised_reports.append(revised)
@@ -226,6 +270,11 @@ class AgentTeam:
         state.memory_writes = self._collect_memory_writes(state)
         self.memory_store.write_many(state.memory_writes)
         return state
+
+    def _load_prompt_memory(self, agent: AgentSpec) -> tuple[list[MemoryWrite], list[MemoryWrite]]:
+        shared_memory = self.memory_store.read(self.shared_memory_namespace)[-self.max_prompt_memories:]
+        private_memory = self.memory_store.read(agent.memory_namespace)[-self.max_prompt_memories:]
+        return shared_memory, private_memory
 
     def _collect_memory_writes(self, state: SharedState) -> list[MemoryWrite]:
         writes: list[MemoryWrite] = []

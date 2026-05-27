@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import os
 
-from .demo_backend import DemoBackend, default_agents
+from .defaults import default_agents
+from .demo_backend import DemoBackend
 from .memory import InMemoryMemoryStore
 from .orchestrator import AgentTeam
 

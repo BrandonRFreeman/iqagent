@@ -1,8 +1,14 @@
 [project]
-name = "iqagents"
-version = "0.1.0"
-description = "Minimal governed multi-agent orchestration scaffold."
+name = "iqagent"
+version = "0.2.0"
+description = "Governed multi-agent mission runner with persistent memory and structured outputs."
 requires-python = ">=3.11"
+dependencies = [
+  "openai>=2.0.0",
+]
+
+[project.scripts]
+iqagent = "iqagents.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

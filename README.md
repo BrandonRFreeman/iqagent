@@ -1,52 +1,128 @@
-# iqagents
+# iqagent
 
-`iqagents` is a minimal, dependency-light Python scaffold for a governed multi-agent system:
+`iqagent` is a CLI-first governed multi-agent runner.
 
-- independent specialist passes
-- curated cross-agent digests
-- revision passes
-- evaluator-driven contradiction checks
-- main-agent synthesis
-- selective private and shared memory writes
+It takes a mission, routes it through bounded specialist agents, performs a curated cross-agent revision loop, runs an evaluator pass, and emits a final decision plus durable memory and run artifacts.
 
-It is intentionally small enough to inspect end-to-end.
+## What It Does
 
-## Run The Demo
+- forces independent first-pass reasoning before cross-agent influence
+- routes only relevant peer claims and questions to each agent
+- preserves disagreements instead of flattening them
+- stores shared and private memory across runs
+- saves complete run artifacts for inspection
+- supports a deterministic demo backend and a live OpenAI backend
 
-```bash
-PYTHONPATH=src python3 -m iqagents.examples
-```
-
-For the full blackboard and memory dump:
+## Install
 
 ```bash
-FULL_STATE=1 PYTHONPATH=src python3 -m iqagents.examples
+python3 -m pip install -e .
 ```
 
-## Run The Tests
+For the live backend, export an OpenAI API key first:
+
+```bash
+export OPENAI_API_KEY="your_api_key_here"
+```
+
+## Quickstart
+
+Run the real product path with the OpenAI backend:
+
+```bash
+iqagent run "Decide whether to launch the onboarding rewrite this week." \
+  --constraint "Keep rollout risk bounded." \
+  --preference "Preserve disagreement." \
+  --preference "Bias toward practical next actions."
+```
+
+Run locally without an API key:
+
+```bash
+iqagent run "Decide whether to launch the onboarding rewrite this week." --backend demo
+```
+
+Print JSON instead of the human summary:
+
+```bash
+iqagent run "Evaluate the launch plan." --backend demo --json
+```
+
+Print the full saved artifact payload:
+
+```bash
+iqagent run "Evaluate the launch plan." --backend demo --json --full-state
+```
+
+Inspect durable memory:
+
+```bash
+iqagent memory
+iqagent memory --json
+iqagent memory --namespace shared_memory
+```
+
+## Defaults
+
+- default backend: `openai`
+- default model: `gpt-5.4-nano`
+- default memory file: `~/.iqagent/memory.json`
+- default run artifact directory: `~/.iqagent/runs/`
+
+The default model is intentionally cost-sensitive because this architecture makes multiple model calls per run.
+
+## How A Run Works
+
+1. Each specialist agent produces an independent `AgentReport`.
+2. The router builds relevance-filtered `PeerDigestEntry` inputs.
+3. Each specialist revises using peer evidence, not peer authority.
+4. The evaluator flags contradictions, unsupported claims, and overconfidence.
+5. The main synthesis emits a `FinalDecision`.
+6. Durable shared and private memory writes are persisted.
+7. A full run artifact is written to disk unless disabled.
+
+## Agent Configuration
+
+By default, the product uses four specialists:
+
+- `Research Agent`
+- `Strategy Agent`
+- `Risk Agent`
+- `Execution Agent`
+
+You can supply your own agents file with `--agents-file`. It must be a JSON array of objects matching the `AgentSpec` shape:
+
+```json
+[
+  {
+    "name": "Research Agent",
+    "primary_purpose": "Establish factual context, evidence quality, and open unknowns.",
+    "scope": ["facts", "sources", "evidence"],
+    "out_of_scope": ["final decision"],
+    "standards": ["source quality", "specificity"],
+    "failure_modes": ["over-researching"],
+    "memory_namespace": "research_memory"
+  }
+]
+```
+
+## Product Surface
+
+- `src/iqagents/cli.py`: CLI entrypoint and run/memory commands
+- `src/iqagents/backend_openai.py`: live OpenAI Responses backend with structured outputs
+- `src/iqagents/orchestrator.py`: independent pass, digest routing, revision loop, synthesis
+- `src/iqagents/memory.py`: in-memory and JSON-backed durable memory stores
+- `src/iqagents/runtime.py`: agent loading, default paths, run artifact helpers
+- `src/iqagents/demo_backend.py`: deterministic backend for offline testing
+
+## Tests
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-## Architecture
+## Notes
 
-The runtime loop is:
-
-1. Main brief enters shared state.
-2. Specialists produce first-pass `AgentReport` outputs.
-3. Router builds relevance-filtered `PeerDigestEntry` inputs.
-4. Specialists revise with peer evidence, not peer authority.
-5. Evaluator flags contradictions, unsupported claims, and overconfidence.
-6. Main synthesis emits a `FinalDecision`.
-7. Memory store persists selective private and shared writes.
-
-## Files
-
-- `src/iqagents/models.py`: typed contracts and shared state
-- `src/iqagents/memory.py`: simple in-memory shared/private memory
-- `src/iqagents/evaluator.py`: rule-based contradiction and quality checks
-- `src/iqagents/orchestrator.py`: first pass, routing, revision, synthesis loop
-- `src/iqagents/demo_backend.py`: deterministic backend for local execution
-- `src/iqagents/examples.py`: runnable example team
-- `tests/test_orchestrator.py`: coverage for routing, evaluation, and end-to-end flow
+- The demo backend is useful for local development, tests, and prompt-shape inspection.
+- The OpenAI backend uses the Responses API with structured JSON schema outputs.
+- Memory is now read back into future prompts, not just written after the fact.

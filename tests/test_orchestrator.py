@@ -1,12 +1,49 @@
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
+from iqagents.backend_openai import OpenAIResponsesBackend
+from iqagents.cli import main as cli_main
 from iqagents.demo_backend import DemoBackend, default_agents
 from iqagents.evaluator import RuleBasedEvaluator
-from iqagents.memory import InMemoryMemoryStore
-from iqagents.models import AgentReport, AgentSpec, Claim
+from iqagents.memory import InMemoryMemoryStore, JsonFileMemoryStore
+from iqagents.models import AgentReport, AgentSpec, Claim, MemoryWrite
 from iqagents.orchestrator import AgentTeam, build_digest_for_agent
+
+
+class RecordingBackend(DemoBackend):
+    def __init__(self) -> None:
+        self.prompts: list[tuple[str, str]] = []
+
+    def generate(self, prompt: str, schema: type[object], *, context: dict[str, object]) -> object:
+        self.prompts.append((str(context["stage"]), prompt))
+        return super().generate(prompt, schema, context=context)
+
+
+class FakeResponse:
+    def __init__(self, output_text: str, refusal: str | None = None) -> None:
+        self.output_text = output_text
+        self.refusal = refusal
+
+
+class FakeResponsesAPI:
+    def __init__(self, response: FakeResponse) -> None:
+        self.response = response
+        self.requests: list[dict[str, object]] = []
+
+    def create(self, **kwargs: object) -> FakeResponse:
+        self.requests.append(kwargs)
+        return self.response
+
+
+class FakeOpenAIClient:
+    def __init__(self, response: FakeResponse) -> None:
+        self.responses = FakeResponsesAPI(response)
 
 
 class DigestTests(unittest.TestCase):
@@ -122,6 +159,108 @@ class EvaluatorTests(unittest.TestCase):
         self.assertEqual(report.contradictions, [])
 
 
+class MemoryTests(unittest.TestCase):
+    def test_json_file_memory_store_persists_entries(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            memory_path = Path(temp_dir) / "memory.json"
+            store = JsonFileMemoryStore(memory_path)
+            store.write(
+                MemoryWrite(
+                    namespace="shared_memory",
+                    kind="decision",
+                    content="Use a pilot.",
+                    source_agent="Main Agent",
+                    confidence=0.8,
+                )
+            )
+
+            reloaded = JsonFileMemoryStore(memory_path)
+            self.assertEqual(len(reloaded.read("shared_memory")), 1)
+            self.assertEqual(reloaded.read("shared_memory")[0].content, "Use a pilot.")
+
+    def test_prompt_includes_private_and_shared_memory(self) -> None:
+        memory = InMemoryMemoryStore()
+        memory.write(
+            MemoryWrite(
+                namespace="shared_memory",
+                kind="lesson",
+                content="Require explicit thresholds before scaling.",
+                source_agent="Main Agent",
+                confidence=0.82,
+            )
+        )
+        memory.write(
+            MemoryWrite(
+                namespace="strategy_memory",
+                kind="validated_claim",
+                content="Staged plans reduce downside.",
+                source_agent="Strategy Agent",
+                confidence=0.81,
+            )
+        )
+        backend = RecordingBackend()
+        team = AgentTeam(
+            agents=default_agents(),
+            backend=backend,
+            memory_store=memory,
+        )
+
+        team.run("Launch carefully.")
+
+        first_strategy_prompt = next(
+            prompt
+            for stage, prompt in backend.prompts
+            if stage == "first_pass" and "You are Strategy Agent." in prompt
+        )
+        self.assertIn("Require explicit thresholds before scaling.", first_strategy_prompt)
+        self.assertIn("Staged plans reduce downside.", first_strategy_prompt)
+
+
+class OpenAIBackendTests(unittest.TestCase):
+    def test_backend_sends_json_schema_request_and_parses_output(self) -> None:
+        fake_client = FakeOpenAIClient(
+            FakeResponse(
+                json.dumps(
+                    {
+                        "agent_name": "Research Agent",
+                        "primary_purpose": "Research",
+                        "task_understood": "Understand the mission.",
+                        "independent_judgment": "A pilot is best.",
+                        "claims": [
+                            {
+                                "text": "The pilot closes the evidence gap.",
+                                "confidence": 0.8,
+                                "evidence": ["support logs"],
+                                "assumptions": ["sample is representative"],
+                                "relevant_to_agents": ["Strategy Agent"],
+                            }
+                        ],
+                        "risks_or_limits": ["Evidence is incomplete."],
+                        "questions_for_other_agents": ["Strategy Agent: how small should the pilot be?"],
+                        "recommended_next_action": "Run a pilot.",
+                        "confidence": 0.81,
+                        "failure_mode_warning": "Can over-research.",
+                        "revision_notes": [],
+                    }
+                )
+            )
+        )
+        backend = OpenAIResponsesBackend(
+            model="gpt-5.4-nano",
+            client=fake_client,
+            reasoning_effort="low",
+        )
+
+        report = backend.generate("Return an AgentReport.", AgentReport, context={})
+
+        self.assertEqual(report.agent_name, "Research Agent")
+        request = fake_client.responses.requests[0]
+        self.assertEqual(request["model"], "gpt-5.4-nano")
+        self.assertEqual(request["reasoning"], {"effort": "low"})
+        self.assertEqual(request["text"]["format"]["type"], "json_schema")
+        self.assertEqual(request["text"]["format"]["strict"], True)
+
+
 class EndToEndTests(unittest.TestCase):
     def test_team_runs_full_governed_loop(self) -> None:
         memory = InMemoryMemoryStore()
@@ -148,6 +287,37 @@ class EndToEndTests(unittest.TestCase):
             report for report in state.revised_reports if report.agent_name == "Strategy Agent"
         )
         self.assertTrue(strategy_report.revision_notes)
+
+    def test_cli_demo_run_writes_artifact_and_memory(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            memory_path = Path(temp_dir) / "memory.json"
+            artifact_path = Path(temp_dir) / "run.json"
+            stdout = io.StringIO()
+
+            with redirect_stdout(stdout):
+                exit_code = cli_main(
+                    [
+                        "run",
+                        "Launch a new onboarding flow without avoidable risk.",
+                        "--backend",
+                        "demo",
+                        "--memory-file",
+                        str(memory_path),
+                        "--output-file",
+                        str(artifact_path),
+                        "--json",
+                    ]
+                )
+
+            self.assertEqual(exit_code, 0)
+            self.assertTrue(memory_path.exists())
+            self.assertTrue(artifact_path.exists())
+
+            artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+            output = json.loads(stdout.getvalue())
+            self.assertEqual(output["artifact_path"], str(artifact_path))
+            self.assertIn("state", artifact)
+            self.assertIn("memory", artifact)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,13 @@
-from .demo_backend import DemoBackend, default_agents
+from .backend_openai import OpenAIResponsesBackend
+from .defaults import (
+    DEFAULT_BACKEND,
+    DEFAULT_MODEL,
+    DEFAULT_SHARED_MEMORY_NAMESPACE,
+    default_agents,
+)
+from .demo_backend import DemoBackend
 from .evaluator import RuleBasedEvaluator
-from .memory import InMemoryMemoryStore
+from .memory import InMemoryMemoryStore, JsonFileMemoryStore
 from .models import (
     AgentReport,
     AgentSpec,
@@ -20,12 +27,17 @@ __all__ = [
     "AgentSpec",
     "AgentTeam",
     "Claim",
+    "DEFAULT_BACKEND",
+    "DEFAULT_MODEL",
+    "DEFAULT_SHARED_MEMORY_NAMESPACE",
     "DemoBackend",
     "EvaluatorConflict",
     "EvaluatorReport",
     "FinalDecision",
     "InMemoryMemoryStore",
+    "JsonFileMemoryStore",
     "MemoryWrite",
+    "OpenAIResponsesBackend",
     "PeerDigestEntry",
     "RuleBasedEvaluator",
     "SharedState",

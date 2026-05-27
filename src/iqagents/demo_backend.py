@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from .defaults import default_agents
 from .models import (
     AgentReport,
     AgentSpec,
@@ -14,47 +15,6 @@ from .models import (
 )
 
 
-def default_agents() -> list[AgentSpec]:
-    return [
-        AgentSpec(
-            name="Research Agent",
-            primary_purpose="Establish factual context, evidence quality, and open unknowns.",
-            scope=["facts", "sources", "evidence", "uncertainty", "open questions"],
-            out_of_scope=["final decision", "execution planning", "risk prioritization"],
-            standards=["source quality", "specificity", "uncertainty labeling", "recency"],
-            failure_modes=["over-researching", "failing to synthesize", "treating weak evidence as strong"],
-            memory_namespace="research_memory",
-        ),
-        AgentSpec(
-            name="Strategy Agent",
-            primary_purpose="Turn the mission into coherent plans, priorities, and tradeoffs.",
-            scope=["planning", "prioritization", "tradeoffs", "sequencing"],
-            out_of_scope=["raw research", "final authority", "implementation details"],
-            standards=["coherence", "leverage", "feasibility", "mission alignment"],
-            failure_modes=["over-abstracting", "ignoring friction", "assuming clean information"],
-            memory_namespace="strategy_memory",
-        ),
-        AgentSpec(
-            name="Risk Agent",
-            primary_purpose="Identify failure modes, downside, fragility, and mitigation requirements.",
-            scope=["risk", "fragility", "dependencies", "adversarial issues", "downside"],
-            out_of_scope=["final decision", "optimizing only for speed"],
-            standards=["severity", "probability", "mitigation", "specificity"],
-            failure_modes=["overweighting downside", "causing paralysis", "treating all risks equally"],
-            memory_namespace="risk_memory",
-        ),
-        AgentSpec(
-            name="Execution Agent",
-            primary_purpose="Convert plans into concrete actions, timelines, and operational steps.",
-            scope=["implementation", "sequencing", "task breakdown", "resource needs"],
-            out_of_scope=["mission definition", "deep research", "philosophical critique"],
-            standards=["clarity", "doability", "sequencing", "resource awareness"],
-            failure_modes=["rushing", "local optimization", "ignoring strategic context"],
-            memory_namespace="execution_memory",
-        ),
-    ]
-
-
 class DemoBackend:
     """
     Deterministic backend for local development.
@@ -62,6 +22,8 @@ class DemoBackend:
     This keeps the architecture testable without requiring an external model API.
     Replace this class with a real structured-output backend in production.
     """
+
+    name = "demo"
 
     def generate(self, prompt: str, schema: type[Any], *, context: dict[str, Any]) -> Any:
         del prompt
